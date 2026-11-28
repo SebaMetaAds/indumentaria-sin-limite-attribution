@@ -109,7 +109,11 @@ tbody tr{transition:background .15s}tbody tr:hover{background:#f8fafc}
   <div class="section-head"><div class="section-title"><h2>HOY</h2><span class="badge">Prioridades de la agencia</span></div><span id="todaySummary" class="table-count"></span></div>
   <div id="todayFinance" class="today-finance"></div>
   <div class="today-grid">
-    <div class="attention-box"><div class="attention-title">Pagos por verificar</div><div id="todayPayments"></div></div>
+    <div class="attention-box">
+      <div class="attention-title">Pagos por verificar</div>
+      <div id="todayPayments"></div>
+      <div class="attention-actions"><button type="button" class="btn btn-light" id="viewAllPayments">Ver todos los pagos</button></div>
+    </div>
     <div class="attention-box"><div class="attention-title">Tareas pendientes</div><div id="todayTasks"></div></div>
     <div class="attention-box"><div class="attention-title">Seguimientos pendientes</div><div id="todayFollowups"></div></div>
     <div class="attention-box"><div class="attention-title">Renovaciones</div><div id="todayRenewals"></div></div>
@@ -126,12 +130,18 @@ tbody tr{transition:background .15s}tbody tr:hover{background:#f8fafc}
       <button class="chip" data-payment-filter="paid">Pagaron</button>
       <button class="chip" data-payment-filter="not_paid">No pagaron</button>
       <button class="chip" data-payment-filter="all">Todos detectados</button>
+      <button class="chip" data-payment-filter="history">Todos los pagos</button>
     </div>
   </div>
   <div class="table-wrap"><table>
-    <thead><tr><th>Negocio</th><th>Cliente</th><th>WhatsApp</th><th>Señal detectada</th><th>Estado</th><th>Etapa</th><th>Acciones</th></tr></thead>
+    <thead><tr><th>Negocio</th><th>Cliente</th><th>WhatsApp</th><th id="paymentSourceHeading">Señal detectada</th><th id="paymentStatusHeading">Estado</th><th id="paymentStageHeading">Etapa</th><th>Acciones</th></tr></thead>
     <tbody id="paymentsBody"></tbody>
   </table></div>
+  <div class="section-head" id="paymentPagination" aria-label="Paginación de pagos">
+    <button type="button" class="btn btn-light" id="previousPaymentPage" disabled>Anterior</button>
+    <span id="paymentPageNumber" class="table-count" aria-live="polite"></span>
+    <button type="button" class="btn btn-light" id="nextPaymentPage" disabled>Siguiente</button>
+  </div>
 </div>
 
 <div class="section" id="tasksSection">
@@ -284,6 +294,10 @@ let pwd=sessionStorage.getItem('agency_pwd')||'';
 let data=null;
 let leadFilter='all';
 let paymentFilter='pending';
+let paymentPage=1;
+let paymentRows=[];
+let paymentRequest=0;
+let paymentClient=null;
 let autoTimer=null;
 let loading=false;
 const collapsedCampaigns=new Set();
@@ -453,17 +467,71 @@ function paymentBadge(status){
 }
 function setPaymentFilter(v){
   paymentFilter=v;
-  document.querySelectorAll('#paymentChips .chip').forEach(b=>b.classList.toggle('active',b.dataset.paymentFilter===v));
-  renderPayments();
+  paymentPage=1;
+  document.querySelectorAll('#paymentChips .chip').forEach(b=>{
+    const active=b.dataset.paymentFilter===v;
+    b.classList.toggle('active',active);
+    b.setAttribute('aria-pressed',String(active));
+  });
+  loadPaymentPage();
 }
-function renderPayments(){
+async function loadPaymentPage(){
   if(!data)return;
-  let rows=[...(data.payment_queue||[])];
-  if(paymentFilter!=='all') rows=rows.filter(x=>x.payment_check_status===paymentFilter);
-  $('paymentsCount').textContent=rows.length+' chat'+(rows.length===1?'':'s');
+  const request=++paymentRequest;
+  const client=$('clientFilter').value||'all';
+  if(paymentClient!==client)paymentPage=1;
+  paymentClient=client;
+  const history=paymentFilter==='history';
+  $('paymentSourceHeading').textContent=history?'Medio de pago':'Señal detectada';
+  $('paymentStatusHeading').textContent=history?'Importe':'Estado';
+  $('paymentStageHeading').textContent=history?'Fecha de pago':'Etapa';
+  $('previousPaymentPage').disabled=true;
+  $('nextPaymentPage').disabled=true;
+  $('paymentsCount').textContent='';
+  $('paymentPageNumber').textContent='Cargando…';
+  $('paymentsBody').innerHTML='<tr><td colspan="7" class="muted">Cargando pagos…</td></tr>';
+  paymentRows=[];
+  try{
+    const params=new URLSearchParams({view:'payments',status:paymentFilter,page:paymentPage,client_id:client});
+    const result=await api('/api/dashboard?'+params);
+    if(request!==paymentRequest||client!==($('clientFilter').value||'all'))return;
+    if(!result.rows.length&&paymentPage>1){
+      paymentPage-=1;
+      return loadPaymentPage();
+    }
+    paymentRows=result.rows;
+    renderPayments(paymentRows,history);
+    $('previousPaymentPage').disabled=paymentPage===1;
+    $('nextPaymentPage').disabled=!result.has_more;
+    $('paymentPageNumber').textContent='Página '+paymentPage;
+  }catch(e){
+    if(request!==paymentRequest)return;
+    $('paymentPageNumber').textContent='';
+    $('paymentsBody').innerHTML='<tr><td colspan="7">No se pudieron cargar los pagos. <button type="button" class="btn btn-light" id="retryPaymentPage">Reintentar</button></td></tr>';
+    $('retryPaymentPage').onclick=loadPaymentPage;
+  }
+}
+function renderPayments(rows,history){
+  const noun=history?' pago':' chat';
+  $('paymentsCount').textContent=rows.length+noun+(rows.length===1?'':'s')+' en esta página';
+  if(history){
+    const methods={transferencia:'Transferencia',efectivo:'Efectivo',mercado_pago:'Mercado Pago',tarjeta:'Tarjeta',comprobante_automatico:'Comprobante automático',manual:'Manual',otro:'Otro'};
+    $('paymentsBody').innerHTML=rows.map(sale=>{
+      const currency=/^[A-Z]{3}$/.test(sale.currency||'')?sale.currency:'ARS';
+      const amount=new Intl.NumberFormat('es-AR',{style:'currency',currency,currencyDisplay:'code'}).format(sale.amount);
+      const at=sale.sold_at?new Date(sale.sold_at).toLocaleString('es-AR'):'—';
+      return '<tr><td><b>'+esc(sale.client_name)+'</b></td>'+
+        '<td>'+esc(sale.contact_name||'Sin nombre')+'</td><td>'+esc(sale.phone||'—')+'</td>'+
+        '<td>'+esc(methods[sale.payment_method]||sale.payment_method||'—')+'</td>'+
+        '<td><b>'+esc(amount)+'</b></td><td>'+esc(at)+'</td>'+
+        '<td>'+(sale.lead_id?'<button type="button" class="btn btn-light" data-payment-chat="'+esc(sale.lead_id)+'">Ver chat</button>':'—')+'</td></tr>';
+    }).join('')||'<tr><td colspan="7" class="muted">No hay pagos registrados.</td></tr>';
+    return;
+  }
   $('paymentsBody').innerHTML=rows.map(l=>{
-    const at=l.payment_signal_detected_at?new Date(l.payment_signal_detected_at).toLocaleString('es-AR'):'—';
-    const signal=paymentSignalLabel(l.payment_signal_type);
+    const detectedAt=l.payment_signal_detected_at||l.alias_detected_at;
+    const at=detectedAt?new Date(detectedAt).toLocaleString('es-AR'):'—';
+    const signal=l.payment_signal_type?paymentSignalLabel(l.payment_signal_type):(l.alias_detected_at?'ALIAS':'—');
     const stage=stageOf(l);
     const saleTotal=(l.sales||[]).reduce((a,x)=>a+Number(x.amount||0),0);
     return '<tr class="'+(l.payment_check_status==='pending'?'payment-highlight':'')+'">'+
@@ -482,7 +550,8 @@ function renderPayments(){
 }
 window.closeSaleModal=()=>{$('saleModal').classList.add('hide')};
 window.openSaleModal=(id,mode='sale')=>{
-  const l=(data?.leads||[]).find(x=>x.id===id)||(data?.payment_queue||[]).find(x=>x.id===id);
+  const paymentLead=mode==='payment'&&paymentFilter!=='history'&&paymentRows.find(x=>x.id===id);
+  const l=paymentLead||(data?.leads||[]).find(x=>x.id===id)||(data?.payment_queue||[]).find(x=>x.id===id);
   if(!l)return;
   const existing=(l.sales||[])[0]||null;
   $('saleLeadId').value=id;
@@ -1010,7 +1079,7 @@ async function load(){
 
     renderSalesCenter();
     renderToday();
-    renderPayments();
+    loadPaymentPage();
     renderTasks();
     renderTeamAnalytics();
     renderServices();
@@ -1223,6 +1292,13 @@ $('adSort').addEventListener('change',renderAds);
 $('leadSearch').addEventListener('input',renderLeads);
 document.querySelectorAll('#leadChips .chip').forEach(b=>b.onclick=()=>setLeadFilter(b.dataset.filter));
 document.querySelectorAll('#paymentChips .chip').forEach(b=>b.onclick=()=>setPaymentFilter(b.dataset.paymentFilter));
+$('viewAllPayments').onclick=()=>{focusSection('paymentsSection');setPaymentFilter('history')};
+$('previousPaymentPage').onclick=()=>{paymentPage-=1;loadPaymentPage()};
+$('nextPaymentPage').onclick=()=>{paymentPage+=1;loadPaymentPage()};
+$('paymentsBody').addEventListener('click',event=>{
+  const button=event.target.closest('[data-payment-chat]');
+  if(button)openChat(button.dataset.paymentChat);
+});
 $('autoRefresh').onclick=()=>{
   if(autoTimer){
     clearInterval(autoTimer);autoTimer=null;
