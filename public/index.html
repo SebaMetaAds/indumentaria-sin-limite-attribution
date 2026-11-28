@@ -1142,7 +1142,9 @@ function renderMessageBubble(m){
   const filename=m.media_filename||'Documento de WhatsApp';
 
   if((m.message_type==='image'||m.message_type==='sticker')&&m.media_url){
-    media='<a href="'+src+'" target="_blank" rel="noopener"><img class="chat-image" loading="lazy" src="'+src+'" alt="Imagen de WhatsApp"></a>';
+    media='<div data-chat-image><a href="'+src+'" target="_blank" rel="noopener"><img class="chat-image" loading="lazy" src="'+src+'" alt="Imagen de WhatsApp"></a>'+
+      '<div class="media-fallback hide" role="status"><span>No se pudo cargar la imagen de WhatsApp.</span> '+
+      '<button type="button" class="btn btn-light" data-retry-image="'+esc(m.id)+'">Reintentar</button></div></div>';
   }else if(m.message_type==='audio'&&m.media_url){
     media='<audio class="chat-audio" controls preload="metadata" src="'+src+'">Tu navegador no puede reproducir este audio.</audio>';
     if(m.transcript_text){
@@ -1157,8 +1159,8 @@ function renderMessageBubble(m){
     const isPdf=mime.includes('pdf')||String(filename).toLowerCase().endsWith('.pdf');
     const downloadUrl=src+(src.includes('?')?'&':'?')+'download=1';
     media='<div class="doc-card"><div class="doc-icon">'+(isPdf?'📄':'📎')+'</div><div class="doc-info"><div class="doc-name">'+esc(filename)+'</div><div class="doc-type">'+esc(m.media_mime_type||'Documento')+'</div><div class="doc-actions"><a class="btn btn-dark" href="'+src+'" target="_blank" rel="noopener">'+(isPdf?'Ver PDF':'Abrir archivo')+'</a><a class="btn btn-light" href="'+downloadUrl+'" target="_blank" rel="noopener">Descargar</a></div></div></div>';
-  }else if(['image','sticker','audio','video','document'].includes(m.message_type)){
-    const labels={image:'[imagen]',sticker:'[sticker]',audio:'[audio no disponible]',video:'[video no disponible]',document:'[documento no disponible]'};
+  }else if(['image','sticker','audio','video','document','media_placeholder'].includes(m.message_type)){
+    const labels={image:'Imagen no disponible en el historial de WhatsApp',sticker:'Sticker no disponible en el historial de WhatsApp',audio:'[audio no disponible]',video:'[video no disponible]',document:'[documento no disponible]',media_placeholder:'Archivo no disponible en el historial de WhatsApp'};
     media='<div class="media-fallback">'+labels[m.message_type]+'</div>';
   }
   if(m.payment_proof_candidate) media+='<div class="proof-badge">Posible comprobante · '+esc(m.payment_proof_reason||'verificar')+'</div>';
@@ -1171,6 +1173,36 @@ function renderMessageBubble(m){
     : (!media?'<div class="msg-text whatsapp-unsupported">'+esc(whatsappUnsupportedLabel(m))+'</div>':'');
   return '<div class="msg-row '+dir+'"><div class="bubble"><div class="msg-label">'+label+'</div>'+media+text+'<div class="msg-time">'+esc(chatDateLabel(m.received_at))+' · '+esc(chatTimeLabel(m.received_at))+' hs</div></div></div>';
 }
+
+function finishChatImageLoad(event){
+  const image=event.target;
+  if(!image.matches?.('[data-chat-image] img'))return;
+  const container=image.closest('[data-chat-image]');
+  const failed=event.type==='error';
+  image.parentElement.classList.toggle('hide',failed);
+  container.querySelector('.media-fallback').classList.toggle('hide',!failed);
+  container.querySelector('[data-retry-image]').disabled=false;
+}
+$('messagesBody').addEventListener('error',finishChatImageLoad,true);
+$('messagesBody').addEventListener('load',finishChatImageLoad,true);
+$('messagesBody').addEventListener('click',async event=>{
+  const button=event.target.closest('[data-retry-image]');
+  if(!button||button.disabled)return;
+  button.disabled=true;
+  try{
+    const {media_url}=await api('/api/messages?media_message_id='+encodeURIComponent(button.dataset.retryImage));
+    if(!media_url)throw new Error('Imagen no disponible');
+    const url=new URL(media_url,location.origin);
+    url.searchParams.set('retry',Date.now());
+    const image=button.closest('[data-chat-image]').querySelector('img');
+    image.parentElement.href=url.href;
+    image.loading='eager';
+    image.src=url.href;
+  }catch(e){
+    button.disabled=false;
+    button.previousElementSibling.textContent='La imagen sigue sin estar disponible.';
+  }
+});
 
 window.transcribeMessage=async(messageId,leadId)=>{
   const buttons=[...document.querySelectorAll('button')].filter(b=>b.getAttribute('onclick')?.includes(messageId));
