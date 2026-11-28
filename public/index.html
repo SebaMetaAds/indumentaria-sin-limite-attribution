@@ -125,12 +125,17 @@ tbody tr{transition:background .15s}tbody tr:hover{background:#f8fafc}
 <div class="section" id="paymentsSection">
   <div class="section-head">
     <div class="section-title"><h2>Pagos por verificar</h2><span id="paymentsCount" class="table-count"></span></div>
-    <div class="chips" id="paymentChips">
-      <button class="chip active" data-payment-filter="pending">Pendientes</button>
-      <button class="chip" data-payment-filter="paid">Pagaron</button>
-      <button class="chip" data-payment-filter="not_paid">No pagaron</button>
-      <button class="chip" data-payment-filter="all">Todos detectados</button>
-      <button class="chip" data-payment-filter="history">Todos los pagos</button>
+    <div class="chips" id="paymentChips" role="group" aria-label="Vistas de pagos">
+      <button type="button" class="chip active" aria-pressed="true" data-payment-filter="pending">Pendientes</button>
+      <button type="button" class="chip" aria-pressed="false" data-payment-filter="paid">Pagaron</button>
+      <button type="button" class="chip" aria-pressed="false" data-payment-filter="not_paid">No pagaron</button>
+      <button type="button" class="chip" aria-pressed="false" data-payment-filter="all">Todos detectados</button>
+      <button type="button" class="chip" aria-pressed="false" data-payment-filter="history">Todos los pagos</button>
+    </div>
+    <div class="chips" role="group" aria-label="Tipos de señal de pago">
+      <button type="button" class="chip" aria-pressed="false" data-payment-filter="proof">Comprobantes</button>
+      <button type="button" class="chip" aria-pressed="false" data-payment-filter="deposit">Seña</button>
+      <button type="button" class="chip" aria-pressed="false" data-payment-filter="alias">Alias</button>
     </div>
   </div>
   <div class="table-wrap"><table>
@@ -468,7 +473,7 @@ function paymentBadge(status){
 function setPaymentFilter(v){
   paymentFilter=v;
   paymentPage=1;
-  document.querySelectorAll('#paymentChips .chip').forEach(b=>{
+  document.querySelectorAll('#paymentsSection [data-payment-filter]').forEach(b=>{
     const active=b.dataset.paymentFilter===v;
     b.classList.toggle('active',active);
     b.setAttribute('aria-pressed',String(active));
@@ -529,16 +534,18 @@ function renderPayments(rows,history){
     return;
   }
   $('paymentsBody').innerHTML=rows.map(l=>{
-    const detectedAt=l.payment_signal_detected_at||l.alias_detected_at;
+    const showAlias=paymentFilter==='alias';
+    const detectedAt=showAlias?(l.alias_detected_at||l.payment_signal_detected_at):(l.payment_signal_detected_at||l.alias_detected_at);
     const at=detectedAt?new Date(detectedAt).toLocaleString('es-AR'):'—';
-    const signal=l.payment_signal_type?paymentSignalLabel(l.payment_signal_type):(l.alias_detected_at?'ALIAS':'—');
+    const signal=showAlias?'ALIAS':(l.payment_signal_type?paymentSignalLabel(l.payment_signal_type):(l.alias_detected_at?'ALIAS':'—'));
+    const signalText=showAlias&&l.payment_signal_type!=='alias'?null:l.payment_signal_text;
     const stage=stageOf(l);
     const saleTotal=(l.sales||[]).reduce((a,x)=>a+Number(x.amount||0),0);
     return '<tr class="'+(l.payment_check_status==='pending'?'payment-highlight':'')+'">'+
       '<td><b>'+esc(l.client_name||'Cliente')+'</b></td>'+
       '<td>'+esc(l.contact_name||'Sin nombre')+'</td>'+
       '<td>'+esc(l.phone||'—')+'</td>'+
-      '<td><b>'+esc(signal)+'</b><div class="entity-id">'+esc(at)+'</div>'+(l.payment_signal_text?'<div class="entity-id">“'+esc(l.payment_signal_text)+'”</div>':'')+'</td>'+
+      '<td><b>'+esc(signal)+'</b><div class="entity-id">'+esc(at)+'</div>'+(signalText?'<div class="entity-id">“'+esc(signalText)+'”</div>':'')+'</td>'+
       '<td>'+paymentBadge(l.payment_check_status)+(saleTotal?'<div class="entity-id">'+money(saleTotal)+'</div>':'')+'</td>'+
       '<td>'+stageBadge(stage)+'</td>'+
       '<td><button class="btn btn-light" onclick="openChat(\''+l.id+'\')">Ver chat</button> '+
@@ -1291,7 +1298,7 @@ $('adSearch').addEventListener('input',renderAds);
 $('adSort').addEventListener('change',renderAds);
 $('leadSearch').addEventListener('input',renderLeads);
 document.querySelectorAll('#leadChips .chip').forEach(b=>b.onclick=()=>setLeadFilter(b.dataset.filter));
-document.querySelectorAll('#paymentChips .chip').forEach(b=>b.onclick=()=>setPaymentFilter(b.dataset.paymentFilter));
+document.querySelectorAll('#paymentsSection [data-payment-filter]').forEach(b=>b.onclick=()=>setPaymentFilter(b.dataset.paymentFilter));
 $('viewAllPayments').onclick=()=>{focusSection('paymentsSection');setPaymentFilter('history')};
 $('previousPaymentPage').onclick=()=>{paymentPage-=1;loadPaymentPage()};
 $('nextPaymentPage').onclick=()=>{paymentPage+=1;loadPaymentPage()};

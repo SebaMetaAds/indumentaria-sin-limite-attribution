@@ -46,6 +46,12 @@ function rangeQuery(column, since, until, clientId) {
 }
 
 const paymentPageSize = 50;
+const paymentStatusViews = new Set(['pending', 'paid', 'not_paid']);
+const paymentSignalViews = new Map([
+  ['proof', 'payment_signal_type=in.(comprobante,comprobante_media,mande_comprobante,te_transferi,ya_pague,transferencia_realizada,te_pague,ya_transferi,pago_realizado,abone,hice_transferencia,transferencia_hecha,pago_hecho)'],
+  ['deposit', 'payment_signal_type=eq.sena'],
+  ['alias', 'or=(payment_signal_type.eq.alias,alias_detected_at.not.is.null)']
+]);
 
 async function paymentPage({ view, page, clientId }) {
   const pageQuery = `&limit=${paymentPageSize + 1}&offset=${(page - 1) * paymentPageSize}`;
@@ -76,12 +82,16 @@ async function paymentPage({ view, page, clientId }) {
     };
   }
 
-  const statusQuery = view === 'all' ? '' : `&payment_check_status=eq.${view}`;
+  const statusQuery = paymentStatusViews.has(view) ? `&payment_check_status=eq.${view}` : '';
   const fields = 'id,client_id,contact_name,phone,payment_check_status,payment_signal_type,payment_signal_text,payment_signal_detected_at,alias_detected_at,status,pipeline_stage';
-  const paymentSignals = 'or=(payment_signal_detected_at.not.is.null,alias_detected_at.not.is.null,payment_check_status.in.(pending,paid,not_paid))';
+  const paymentSignals = paymentSignalViews.get(view) ||
+    'or=(payment_signal_detected_at.not.is.null,alias_detected_at.not.is.null,payment_check_status.in.(pending,paid,not_paid))';
+  const order = view === 'alias'
+    ? 'alias_detected_at.desc.nullslast,payment_signal_detected_at.desc.nullslast,id.desc'
+    : 'payment_signal_detected_at.desc.nullslast,alias_detected_at.desc.nullslast,id.desc';
   const [clients, leads] = await Promise.all([
     clientsRequest,
-    select('leads', `select=${fields}&${paymentSignals}&order=payment_signal_detected_at.desc.nullslast,alias_detected_at.desc.nullslast,id.desc${statusQuery}${clientQuery}${pageQuery}`)
+    select('leads', `select=${fields}&${paymentSignals}&order=${order}${statusQuery}${clientQuery}${pageQuery}`)
   ]);
   const pageLeads = leads.slice(0, paymentPageSize);
   const sales = pageLeads.length
@@ -111,7 +121,8 @@ export default async function handler(req, res) {
     if (req.query?.view === 'payments') {
       const { status: view, client_id: clientId } = req.query;
       const page = Number(req.query.page || 1);
-      if (!['history', 'pending', 'paid', 'not_paid', 'all'].includes(view) ||
+      const validView = view === 'history' || view === 'all' || paymentStatusViews.has(view) || paymentSignalViews.has(view);
+      if (!validView ||
           !Number.isSafeInteger(page) || page < 1 || page > Math.floor(Number.MAX_SAFE_INTEGER / paymentPageSize) ||
           (clientId !== undefined && typeof clientId !== 'string')) {
         return sendJson(res, 400, { error: 'Filtro de pagos inválido' });
