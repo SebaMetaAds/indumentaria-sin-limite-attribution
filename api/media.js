@@ -36,8 +36,9 @@ export default async function handler(req, res) {
 
     const media = await fetchWhatsAppMedia(message.media_id, client);
     const mime = media.mimeType || message.media_mime_type || 'application/octet-stream';
-    const filename = message.media_filename || 'whatsapp-media';
-    const safeFilename = String(filename).replace(/[\r\n"\\]/g, '');
+    const filename = String(message.media_filename || 'whatsapp-media').replace(/[\u0000-\u001f\u007f]/g, '');
+    const safeFilename = filename.replace(/[^\x20-\x7e]|["\\]/g, '_') || 'whatsapp-media';
+    const encodedFilename = encodeURIComponent(filename.toWellFormed()).replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16));
     const disposition = req.query?.download === '1' ? 'attachment' : 'inline';
     const total = media.buffer.length;
     const range = req.headers.range;
@@ -45,7 +46,7 @@ export default async function handler(req, res) {
     res.setHeader('Content-Type', mime);
     res.setHeader('Cache-Control', 'private, max-age=300');
     res.setHeader('Accept-Ranges', 'bytes');
-    res.setHeader('Content-Disposition', `${disposition}; filename="${safeFilename}"`);
+    res.setHeader('Content-Disposition', `${disposition}; filename="${safeFilename}"; filename*=UTF-8''${encodedFilename}`);
 
     if (range && /^bytes=\d*-\d*$/.test(range)) {
       const [rawStart, rawEnd] = range.replace('bytes=', '').split('-');
@@ -69,6 +70,11 @@ export default async function handler(req, res) {
     res.setHeader('Content-Length', String(total));
     res.end(media.buffer);
   } catch (error) {
+    if (error.mediaUnavailable) {
+      console.warn('media proxy: WhatsApp media unavailable', error.message);
+      res.status(404).end('Archivo no disponible en WhatsApp');
+      return;
+    }
     console.error('media proxy', error);
     res.status(502).end('No se pudo cargar el archivo');
   }

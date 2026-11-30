@@ -45,11 +45,91 @@ function rangeQuery(column, since, until, clientId) {
   return q;
 }
 
+const paymentPageSize = 50;
+const paymentStatusViews = new Set(['pending', 'paid', 'not_paid']);
+const paymentSignalViews = new Map([
+  ['proof', 'payment_signal_type=in.(comprobante,comprobante_media,mande_comprobante,te_transferi,ya_pague,transferencia_realizada,te_pague,ya_transferi,pago_realizado,abone,hice_transferencia,transferencia_hecha,pago_hecho)'],
+  ['deposit', 'payment_signal_type=eq.sena'],
+  ['alias', 'or=(payment_signal_type.eq.alias,alias_detected_at.not.is.null)']
+]);
+
+async function paymentPage({ view, page, clientId }) {
+  const pageQuery = `&limit=${paymentPageSize + 1}&offset=${(page - 1) * paymentPageSize}`;
+  const clientQuery = clientId && clientId !== 'all' ? `&client_id=eq.${enc(clientId)}` : '';
+  const clientsRequest = listClients();
+  const salesFields = 'id,client_id,lead_id,amount,currency,payment_method,sold_at';
+
+  if (view === 'history') {
+    const [clients, sales] = await Promise.all([
+      clientsRequest,
+      select('sales', `select=${salesFields}&order=sold_at.desc.nullslast,id.desc${clientQuery}${pageQuery}`)
+    ]);
+    const pageSales = sales.slice(0, paymentPageSize);
+    const leadIds = [...new Set(pageSales.map(s => s.lead_id).filter(Boolean))];
+    const leads = leadIds.length
+      ? await select('leads', `select=id,contact_name,phone&id=in.(${leadIds.map(enc).join(',')})`)
+      : [];
+    const byLead = new Map(leads.map(lead => [lead.id, lead]));
+    const names = new Map(clients.map(client => [client.id, client.name]));
+    return {
+      rows: pageSales.map(sale => ({
+        ...sale,
+        client_name: names.get(sale.client_id) || 'Cliente',
+        contact_name: byLead.get(sale.lead_id)?.contact_name || null,
+        phone: byLead.get(sale.lead_id)?.phone || null
+      })),
+      has_more: sales.length > paymentPageSize
+    };
+  }
+
+  const statusQuery = paymentStatusViews.has(view) ? `&payment_check_status=eq.${view}` : '';
+  const fields = 'id,client_id,contact_name,phone,payment_check_status,payment_signal_type,payment_signal_text,payment_signal_detected_at,alias_detected_at,status,pipeline_stage';
+  const paymentSignals = paymentSignalViews.get(view) ||
+    'or=(payment_signal_detected_at.not.is.null,alias_detected_at.not.is.null,payment_check_status.in.(pending,paid,not_paid))';
+  const order = view === 'alias'
+    ? 'alias_detected_at.desc.nullslast,payment_signal_detected_at.desc.nullslast,id.desc'
+    : 'payment_signal_detected_at.desc.nullslast,alias_detected_at.desc.nullslast,id.desc';
+  const [clients, leads] = await Promise.all([
+    clientsRequest,
+    select('leads', `select=${fields}&${paymentSignals}&order=${order}${statusQuery}${clientQuery}${pageQuery}`)
+  ]);
+  const pageLeads = leads.slice(0, paymentPageSize);
+  const sales = pageLeads.length
+    ? await select('sales', `select=${salesFields}&lead_id=in.(${pageLeads.map(lead => enc(lead.id)).join(',')})&order=sold_at.desc.nullslast,id.desc`)
+    : [];
+  const salesByLead = new Map();
+  for (const sale of sales) {
+    if (!salesByLead.has(sale.lead_id)) salesByLead.set(sale.lead_id, []);
+    salesByLead.get(sale.lead_id).push(sale);
+  }
+  const names = new Map(clients.map(client => [client.id, client.name]));
+  return {
+    rows: pageLeads.map(lead => ({
+      ...lead,
+      client_name: names.get(lead.client_id) || 'Cliente',
+      sales: salesByLead.get(lead.id) || []
+    })),
+    has_more: leads.length > paymentPageSize
+  };
+}
+
 export default async function handler(req, res) {
   if (!requireAdmin(req, res)) return;
   if (req.method !== 'GET') return sendJson(res, 405, { error: 'Método no permitido' });
 
   try {
+    if (req.query?.view === 'payments') {
+      const { status: view, client_id: clientId } = req.query;
+      const page = Number(req.query.page || 1);
+      const validView = view === 'history' || view === 'all' || paymentStatusViews.has(view) || paymentSignalViews.has(view);
+      if (!validView ||
+          !Number.isSafeInteger(page) || page < 1 || page > Math.floor(Number.MAX_SAFE_INTEGER / paymentPageSize) ||
+          (clientId !== undefined && typeof clientId !== 'string')) {
+        return sendJson(res, 400, { error: 'Filtro de pagos inválido' });
+      }
+      return sendJson(res, 200, await paymentPage({ view, page, clientId }));
+    }
+
     const { since, until, days } = isoRange(req.query || {});
     const requestedClientId = req.query?.client_id && req.query.client_id !== 'all' ? req.query.client_id : null;
     const clients = await listClients();

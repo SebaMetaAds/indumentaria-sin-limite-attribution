@@ -90,6 +90,16 @@ export default async function handler(req, res) {
       return sendJson(res, 200, { analysis, lead: rows?.[0] || lead });
     }
 
+    const mediaMessageId = req.query?.media_message_id;
+    if (typeof mediaMessageId === 'string' && mediaMessageId) {
+      const rows = await select('messages', `select=id,media_id,message_type&id=eq.${enc(mediaMessageId)}&limit=1`);
+      const message = rows?.[0];
+      if (!message?.media_id || !['image', 'sticker'].includes(message.message_type)) {
+        return sendJson(res, 404, { error: 'Imagen no disponible' });
+      }
+      return sendJson(res, 200, { media_url: signedMediaUrl(message.id, 3600) });
+    }
+
     const leadId = req.query?.lead_id;
     if (leadId) {
       const leadRows = await select('leads', `select=id,client_id,phone,contact_name,status,source,ctwa_clid,meta_campaign_name,meta_adset_name,meta_ad_name,meta_ad_id,referral_headline,first_message_at,last_message_at,pipeline_stage,assigned_to,follow_up_at,ai_summary,ai_intent,ai_score,ai_products,ai_objections,ai_next_action,ai_sentiment,ai_requires_attention,ai_analyzed_at,ai_model,ai_message_count&id=eq.${enc(leadId)}&limit=1`);
